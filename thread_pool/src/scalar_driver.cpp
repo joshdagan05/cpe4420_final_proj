@@ -1,135 +1,191 @@
-// Lab 7 original scalar reference benchmark. Setup is intentionally outside the loop.
+// Sequential-video scalar reference driver for grayscale + exact Sobel.
 #include <opencv2/opencv.hpp>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <string>
-#include <vector>
 
 #include "memory_pipelines.hpp"
+
+namespace {
 
 struct Options {
     std::string input;
     std::string output;
-    int start_frame = 600;
-    int frame_count = 1;
-    int passes = 1;
+    std::string live_metrics = "results/live_original.txt";
+    int max_frames = 0;          // Zero means process through end-of-video.
+    int metrics_interval = 60;   // Rewrite live metrics every N processed frames.
 };
 
-static bool parse_options(int argc, char* argv[], Options* options){
-    for(int i = 1; i < argc; i++){
-        const std::string arg(argv[i]);
-        if((arg == "--input" || arg == "--start-frame" || arg == "--frame-count" ||
-            arg == "--passes" || arg == "--output") && i + 1 < argc){
-            const std::string value(argv[++i]);
-            if(arg == "--input"){options->input = value;}
-            else if(arg == "--output"){options->output = value;}
-            else {
-                try {
-                    (arg == "--start-frame" ? options->start_frame :
-                     (arg == "--frame-count" ? options->frame_count : options->passes)) = std::stoi(value);
-                } catch(...) { return false; }
-            }
-        } else { return false; }
-    }
-    return !options->input.empty() && options->start_frame >= 0 && options->frame_count > 0 &&
-           options->passes > 0;
+volatile std::sig_atomic_t stop_requested = 0;
+
+/** Records Ctrl-C/termination requests so the frame loop can end cleanly. */
+void request_stop(int) {
+    stop_requested = 1;
 }
 
-static uint64_t checksum(const cv::Mat& image){
+/** Parses command-line settings for the sequential scalar reference run. */
+bool parse_options(int argc, char* argv[], Options* options) {
+    for(int index = 1; index < argc; ++index) {
+        const std::string argument(argv[index]);
+        if((argument == "--input" || argument == "--max-frames" ||
+            argument == "--metrics-interval" || argument == "--live-metrics" ||
+            argument == "--output") && index + 1 < argc) {
+            const std::string value(argv[++index]);
+            if(argument == "--input") { options->input = value; }
+            else if(argument == "--output") { options->output = value; }
+            else if(argument == "--live-metrics") { options->live_metrics = value; }
+            else {
+                try {
+                    (argument == "--max-frames" ? options->max_frames : options->metrics_interval) =
+                        std::stoi(value);
+                } catch(...) { return false; }
+            }
+        } else {
+            return false;
+        }
+    }
+    return !options->input.empty() && options->max_frames >= 0 && options->metrics_interval > 0 &&
+           !options->live_metrics.empty();
+}
+
+/** Computes the required 64-bit FNV-1a checksum for a CV_8UC1 Sobel image. */
+uint64_t checksum(const cv::Mat& image) {
     uint64_t hash = 14695981039346656037ULL;
-    for(int r = 0; r < image.rows; r++){
-        const uint8_t* row = image.ptr<uint8_t>(r);
-        for(int c = 0; c < image.cols; c++){ hash = (hash ^ row[c]) * 1099511628211ULL; }
+    for(int row = 0; row < image.rows; ++row) {
+        const uint8_t* pixels = image.ptr<uint8_t>(row);
+        for(int column = 0; column < image.cols; ++column) {
+            hash = (hash ^ pixels[column]) * 1099511628211ULL;
+        }
     }
     return hash;
 }
 
-static bool load_frame_range(const Options& options, std::vector<cv::Mat>* frames){
-    cv::VideoCapture capture(options.input);
-    if(!capture.isOpened() || !capture.set(cv::CAP_PROP_POS_FRAMES, options.start_frame)){return false;}
+/** Rewrites the live status file with running or final scalar measurements. */
+bool write_live_metrics(const Options& options, int processed_frames, double decode_seconds,
+                        double kernel_seconds, const char* status) {
+    std::filesystem::path path(options.live_metrics);
+    if(path.has_parent_path()) { std::filesystem::create_directories(path.parent_path()); }
+    std::ofstream metrics(path, std::ios::trunc);
+    if(!metrics) { return false; }
 
-    frames->clear();
-    frames->reserve(options.frame_count);
-    for(int index = 0; index < options.frame_count; ++index){
-        cv::Mat frame;
-        if(!capture.read(frame) || frame.type() != CV_8UC3){return false;}
-        if(!frames->empty() && frame.size() != frames->front().size()){return false;}
-        frames->push_back(frame.clone());
-    }
-    return true;
-}
-
-static bool append_metrics(const Options& options, double decode_seconds, double elapsed_seconds,
-                           uint64_t result){
-    const int processed_frames = options.frame_count * options.passes;
-    const double fps = processed_frames / elapsed_seconds;
-    const double decode_inclusive_seconds = decode_seconds + elapsed_seconds;
-    const double decode_inclusive_fps = processed_frames / decode_inclusive_seconds;
-    const double ms_per_frame = elapsed_seconds * 1000.0 / processed_frames;
-    std::filesystem::create_directories("results");
-    const std::filesystem::path metrics_path("results/fps_results.csv");
-    const bool needs_header = !std::filesystem::exists(metrics_path) ||
-                              std::filesystem::file_size(metrics_path) == 0;
-    std::ofstream metrics(metrics_path, std::ios::app);
-    if(!metrics){return false;}
-    if(needs_header){
-        metrics << "configuration,threads,start_frame,frame_count,passes,processed_frames,decode_seconds,kernel_seconds,kernel_ms_per_frame,kernel_fps,decode_plus_kernel_seconds,decode_plus_kernel_fps,checksum\n";
-    }
+    const double kernel_fps = kernel_seconds > 0.0 ? processed_frames / kernel_seconds : 0.0;
+    const double total_seconds = decode_seconds + kernel_seconds;
+    const double decode_plus_kernel_fps = total_seconds > 0.0 ? processed_frames / total_seconds : 0.0;
     metrics << std::fixed << std::setprecision(6)
-            << "original,1," << options.start_frame << ',' << options.frame_count << ','
-            << options.passes << ',' << processed_frames << ',' << decode_seconds << ','
-            << elapsed_seconds << ',' << ms_per_frame << ',' << fps << ','
-            << decode_inclusive_seconds << ',' << decode_inclusive_fps << ',' << result << '\n';
+            << "status=" << status << '\n'
+            << "configuration=original\n"
+            << "threads=1\n"
+            << "processed_frames=" << processed_frames << '\n'
+            << "decode_seconds=" << decode_seconds << '\n'
+            << "kernel_seconds=" << kernel_seconds << '\n'
+            << "kernel_fps=" << kernel_fps << '\n'
+            << "decode_plus_kernel_seconds=" << total_seconds << '\n'
+            << "decode_plus_kernel_fps=" << decode_plus_kernel_fps << '\n';
     return true;
 }
 
-int main(int argc, char* argv[]){
-    Options options;
-    if(!parse_options(argc, argv, &options)){
-        std::cerr << "Usage: " << argv[0] << " --input <video> --start-frame <nonnegative-int> "
-                  << "--frame-count <positive-int> --passes <positive-int> [--output <image.png>]\n";
-        return 1;
+/** Appends final scalar run statistics to the historical CSV after processing stops. */
+bool append_final_metrics(int processed_frames, double decode_seconds, double kernel_seconds,
+                          uint64_t result) {
+    std::filesystem::create_directories("results");
+    const std::filesystem::path path("results/fps_results.csv");
+    const bool needs_header = !std::filesystem::exists(path) || std::filesystem::file_size(path) == 0;
+    std::ofstream metrics(path, std::ios::app);
+    if(!metrics) { return false; }
+    if(needs_header) {
+        metrics << "configuration,threads,processed_frames,decode_seconds,kernel_seconds,kernel_ms_per_frame,kernel_fps,decode_plus_kernel_seconds,decode_plus_kernel_fps,checksum\n";
     }
-    std::vector<cv::Mat> frames;
-    const auto decode_start_time = std::chrono::steady_clock::now();
-    if(!load_frame_range(options, &frames)){
-        std::cerr << "Error: could not preload the requested BGR frame range from " << options.input << "\n";
-        return 1;
-    }
-    const double decode_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - decode_start_time).count();
-    cv::Mat gray(frames.front().rows, frames.front().cols, CV_8UC1);
-    cv::Mat sobel(frames.front().rows, frames.front().cols, CV_8UC1);
+    const double kernel_ms = kernel_seconds > 0.0 ? kernel_seconds * 1000.0 / processed_frames : 0.0;
+    const double kernel_fps = kernel_seconds > 0.0 ? processed_frames / kernel_seconds : 0.0;
+    const double total_seconds = decode_seconds + kernel_seconds;
+    const double total_fps = total_seconds > 0.0 ? processed_frames / total_seconds : 0.0;
+    metrics << std::fixed << std::setprecision(6)
+            << "original,1," << processed_frames << ',' << decode_seconds << ',' << kernel_seconds << ','
+            << kernel_ms << ',' << kernel_fps << ',' << total_seconds << ',' << total_fps << ','
+            << result << '\n';
+    return true;
+}
 
-    // Measured region: scalar grayscale + Sobel only. Decode, range loading, and allocation
-    // occur before this loop. Every pass processes each preloaded frame in range order.
-    const auto start_time = std::chrono::steady_clock::now();
-    for(int pass = 0; pass < options.passes; ++pass){
-        for(cv::Mat& rgb : frames){
-            if(!grayscale_at(&rgb, &gray) || !sobel_at(&gray, &sobel)){ return 1; }
+}  // namespace
+
+/** Decodes frames from the beginning of the video and processes them until stopped or exhausted. */
+int main(int argc, char* argv[]) {
+    Options options;
+    if(!parse_options(argc, argv, &options)) {
+        std::cerr << "Usage: " << argv[0] << " --input <video> [--max-frames <nonnegative-int>] "
+                  << "[--metrics-interval <positive-int>] [--live-metrics <path>] "
+                  << "[--output <image.png>]\n";
+        return 1;
+    }
+    std::signal(SIGINT, request_stop);
+    std::signal(SIGTERM, request_stop);
+
+    cv::VideoCapture capture(options.input);
+    if(!capture.isOpened()) {
+        std::cerr << "Error: could not open " << options.input << "\n";
+        return 1;
+    }
+
+    cv::Mat rgb;
+    cv::Mat gray;
+    cv::Mat sobel;
+    int processed_frames = 0;
+    double decode_seconds = 0.0;
+    double kernel_seconds = 0.0;
+
+    while(!stop_requested && (options.max_frames == 0 || processed_frames < options.max_frames)) {
+        const auto decode_start = std::chrono::steady_clock::now();
+        if(!capture.read(rgb)) { break; }
+        decode_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - decode_start).count();
+        if(rgb.type() != CV_8UC3) {
+            std::cerr << "Error: decoded frame is not CV_8UC3\n";
+            return 1;
+        }
+        if(gray.empty()) {
+            gray.create(rgb.rows, rgb.cols, CV_8UC1);
+            sobel.create(rgb.rows, rgb.cols, CV_8UC1);
+        }
+        if(rgb.rows != gray.rows || rgb.cols != gray.cols) {
+            std::cerr << "Error: video frame dimensions changed during processing\n";
+            return 1;
+        }
+
+        const auto kernel_start = std::chrono::steady_clock::now();
+        if(!grayscale_at(&rgb, &gray) || !sobel_at(&gray, &sobel)) { return 1; }
+        kernel_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - kernel_start).count();
+        ++processed_frames;
+
+        if(processed_frames % options.metrics_interval == 0 &&
+           !write_live_metrics(options, processed_frames, decode_seconds, kernel_seconds, "running")) {
+            std::cerr << "Error: could not update " << options.live_metrics << "\n";
+            return 1;
         }
     }
-    const double elapsed_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count();
-    const uint64_t result = checksum(sobel);
-    if(!append_metrics(options, decode_seconds, elapsed_seconds, result)){
-        std::cerr << "Error: could not append results/fps_results.csv\n";
+
+    if(processed_frames == 0) {
+        std::cerr << "Error: video contained no readable frames\n";
         return 1;
     }
-    if(!options.output.empty() && !cv::imwrite(options.output, sobel)){
+    const char* status = stop_requested ? "stopped" : "completed";
+    const uint64_t result = checksum(sobel);
+    if(!write_live_metrics(options, processed_frames, decode_seconds, kernel_seconds, status) ||
+       !append_final_metrics(processed_frames, decode_seconds, kernel_seconds, result)) {
+        std::cerr << "Error: could not write final metrics\n";
+        return 1;
+    }
+    if(!options.output.empty() && !cv::imwrite(options.output, sobel)) {
         std::cerr << "Error: could not write " << options.output << "\n";
         return 1;
     }
-    std::cout << "configuration=original threads=1 start_frame=" << options.start_frame
-              << " frame_count=" << options.frame_count << " passes=" << options.passes
-              << " processed_frames=" << options.frame_count * options.passes << " checksum=" << result
-              << " size=" << frames.front().cols << "x" << frames.front().rows
-              << " elapsed_seconds=" << elapsed_seconds
-              << " kernel_fps=" << (options.frame_count * options.passes) / elapsed_seconds
-              << " decode_seconds=" << decode_seconds
-              << " decode_plus_kernel_fps=" << (options.frame_count * options.passes) /
-                     (decode_seconds + elapsed_seconds) << "\n";
+    std::cout << "configuration=original threads=1 processed_frames=" << processed_frames
+              << " checksum=" << result << " status=" << status
+              << " kernel_fps=" << processed_frames / kernel_seconds
+              << " decode_plus_kernel_fps=" << processed_frames / (decode_seconds + kernel_seconds)
+              << " live_metrics=" << options.live_metrics << "\n";
     return 0;
 }

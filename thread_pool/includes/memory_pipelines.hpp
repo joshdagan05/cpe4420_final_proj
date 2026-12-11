@@ -58,17 +58,23 @@ int sobel_threaded_halo_preallocated(cv::Mat* rgb_frame, cv::Mat* sobel_frame, i
 // construction and joining.  A caller must keep the pool's frame geometry unchanged.
 class SobelWorkerPool {
 public:
+    /** Creates a pool whose frame dimensions remain fixed for its lifetime. */
     SobelWorkerPool(int rows, int cols, int thread_count);
+    /** Stops and joins all worker threads. */
     ~SobelWorkerPool();
 
     SobelWorkerPool(const SobelWorkerPool&) = delete;
     SobelWorkerPool& operator=(const SobelWorkerPool&) = delete;
 
+    /** Reports whether construction created all requested worker resources. */
     bool valid() const;
+    /** Returns the number of active worker threads. */
     int worker_count() const;
+    /** Processes one BGR frame and waits until all output bands are complete. */
     bool process(cv::Mat* rgb_frame, cv::Mat* sobel_frame);
 
 private:
+    /** Entry point for one fixed-band worker thread. */
     void worker_main(int worker_index);
 
     int rows_ = 0;

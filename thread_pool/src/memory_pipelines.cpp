@@ -434,6 +434,13 @@ int sobel_threaded_halo_preallocated(cv::Mat* rgb_frame, cv::Mat* sobel_frame, i
  * Persistent threaded-halo pipeline
  *========================================================================================*/
 
+/**
+ * Creates fixed row partitions, private halo buffers, and persistent worker threads.
+ *
+ * @param rows Image height that every submitted frame must retain.
+ * @param cols Image width that every submitted frame must retain.
+ * @param thread_count Requested worker count, capped at the image height.
+ */
 SobelWorkerPool::SobelWorkerPool(int rows, int cols, int thread_count)
     : rows_(rows), cols_(cols), workers_(thread_count > 0 ? std::min(thread_count, rows) : 0) {
     if(rows_ <= 0 || cols_ <= 0 || workers_ <= 0){
@@ -455,6 +462,7 @@ SobelWorkerPool::SobelWorkerPool(int rows, int cols, int thread_count)
     }
 }
 
+/** Stops all persistent workers and joins them before their buffers are destroyed. */
 SobelWorkerPool::~SobelWorkerPool(){
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -466,14 +474,23 @@ SobelWorkerPool::~SobelWorkerPool(){
     }
 }
 
+/** Returns true when worker creation completed successfully. */
 bool SobelWorkerPool::valid() const {
     return workers_ > 0 && static_cast<int>(threads_.size()) == workers_;
 }
 
+/** Returns the actual number of workers after image-height capping. */
 int SobelWorkerPool::worker_count() const {
     return workers_;
 }
 
+/**
+ * Dispatches one decoded BGR frame to the existing workers and waits for its Sobel output.
+ *
+ * @param rgb_frame CV_8UC3 input with the pool's fixed geometry.
+ * @param sobel_frame CV_8UC1 destination with the pool's fixed geometry.
+ * @return true if the frame was accepted and all workers completed it.
+ */
 bool SobelWorkerPool::process(cv::Mat* rgb_frame, cv::Mat* sobel_frame){
     if(!valid() || !rgb_frame || !sobel_frame || rgb_frame->type() != CV_8UC3 ||
        sobel_frame->type() != CV_8UC1 || rgb_frame->rows != rows_ ||
@@ -491,6 +508,11 @@ bool SobelWorkerPool::process(cv::Mat* rgb_frame, cv::Mat* sobel_frame){
     return true;
 }
 
+/**
+ * Waits for frame generations, processes this worker's halo and output band, then signals done.
+ *
+ * @param worker_index Index of this worker's fixed horizontal partition.
+ */
 void SobelWorkerPool::worker_main(int worker_index){
     unsigned long observed_generation = 0;
     const int output_begin = rows_ * worker_index / workers_;

@@ -11,10 +11,9 @@ LDLIBS := $(shell pkg-config --libs opencv4) -lm
 ORIGINAL := sobel_original
 OPTIMIZED := sobel_optimized
 COMMON_SOURCES := src/memory_pipelines.cpp
-VIDEO ?= ../bbb_sunflower_2160p_60fps_normal.mp4
-START_FRAME ?= 600
-FRAME_COUNT ?= 1
-PASSES ?= 1
+VIDEO ?= ../../bbb_sunflower_2160p_60fps_normal.mp4
+MAX_FRAMES ?= 10
+METRICS_INTERVAL ?= 10
 
 .PHONY: all clean correctness help
 all: $(ORIGINAL) $(OPTIMIZED)
@@ -25,12 +24,12 @@ $(ORIGINAL): src/scalar_driver.cpp $(COMMON_SOURCES) includes/memory_pipelines.h
 $(OPTIMIZED): src/optimized_driver.cpp $(COMMON_SOURCES) src/compare.cpp includes/memory_pipelines.hpp includes/video_driver.hpp includes/compare.hpp
 	$(CXX) $(COMMON_FLAGS) $(OPTIMIZED_FLAGS) src/optimized_driver.cpp $(COMMON_SOURCES) src/compare.cpp -o $@ $(LDLIBS)
 
-# Example: make correctness START_FRAME=600 FRAME_COUNT=3 PASSES=1
+# Example: make correctness MAX_FRAMES=10
 correctness: all
 	@mkdir -p results
-	./$(ORIGINAL) --input "$(VIDEO)" --start-frame $(START_FRAME) --frame-count $(FRAME_COUNT) --passes $(PASSES) --output results/correctness_original_start_$(START_FRAME)_count_$(FRAME_COUNT).png
+	./$(ORIGINAL) --input "$(VIDEO)" --max-frames $(MAX_FRAMES) --metrics-interval $(METRICS_INTERVAL) --output results/correctness_original_last_of_$(MAX_FRAMES).png
 	@for threads in 1 2 4 8; do \
-		./$(OPTIMIZED) --input "$(VIDEO)" --start-frame $(START_FRAME) --frame-count $(FRAME_COUNT) --passes $(PASSES) --threads $$threads --output results/correctness_optimized_$${threads}t_start_$(START_FRAME)_count_$(FRAME_COUNT).png --reference results/correctness_original_start_$(START_FRAME)_count_$(FRAME_COUNT).png; \
+		./$(OPTIMIZED) --input "$(VIDEO)" --max-frames $(MAX_FRAMES) --metrics-interval $(METRICS_INTERVAL) --threads $$threads --output results/correctness_optimized_$${threads}t_last_of_$(MAX_FRAMES).png --reference results/correctness_original_last_of_$(MAX_FRAMES).png; \
 	done
 
 clean:
@@ -38,5 +37,5 @@ clean:
 
 help:
 	@echo 'Build: make'
-	@echo 'Original: ./sobel_original --input <video> --start-frame <n> --frame-count <n> --passes <n> [--output image.png]'
-	@echo 'Optimized: ./sobel_optimized --input <video> --threads <n> --start-frame <n> --frame-count <n> --passes <n> [--output image.png] [--reference original.png]'
+	@echo 'Original: ./sobel_original --input <video> [--max-frames <n>] [--metrics-interval <n>] [--output image.png]'
+	@echo 'Optimized: ./sobel_optimized --input <video> --threads <n> [--max-frames <n>] [--metrics-interval <n>] [--output image.png] [--reference original.png]'
