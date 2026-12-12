@@ -94,96 +94,93 @@ calculations.
 
 ## Correctness status
 
-The candidate was checked at 3840x2160 on Big Buck Bunny frame 600.  The reference and
-persistent-pool variants at 1, 2, 4, and 8 threads all produced checksum
-`650128286821915074`; each pixel comparison reported zero differing pixels and a maximum
-absolute difference of zero.  This test verifies that both the halo partitioning and the
-specialized stencil preserve the reference output for that frame.
+Every timed run below was bit-exact against the Lab 7 reference:
 
-Small synthetic boundary and partition tests should also be added before final submission, as
-required by the project directions.
+- **80 sequential frames from frame 0.** Lab 7 (`sobel_threaded_halo_preallocated`) and `sobel_optimized` both produced last-frame checksum `8955581512195011755`. That held in all 100 runs: 1/2/3/4/8 threads, stock and 2800 MHz.
+- **Frame 600, repeated.** Course-basis FNV-1a `2128962668736527017`. Zero differing pixels against Lab 7 at 1, 4 and 8 threads, and millions of differing pixels against frames 599 and 601, which confirms the alignment.
+- **Full video (38,072 frames, 4 threads).** Final-frame checksum `10940092884356784933`.
+- **`make correctness MAX_FRAMES=10`.** Reference and pool match at 1/2/4/8 threads; frame 9 checksum is `12455677329438222041`.
 
-## Prior Raspberry Pi results and comparison baseline
+The earlier frame-600 checksum `650128286821915074` in this file could not be reproduced on the Pi and has been replaced.
 
-The new persistent-pool/stencil code has passed correctness testing but has **not yet received
-its required five-run Raspberry Pi timing experiment**.  The table below is therefore a
-comparison baseline, not a claim that the new candidate has achieved these times.
+Lab 7's own driver used FNV offset basis `1469598103934665603`, which is missing the final digit 7. This project uses the course value `14695981039346656037`.
 
-The closest directly comparable prior result is Lab 7: the same 3840x2160 Big Buck Bunny
-workload, 80 repeated kernel iterations, `-O3 -pthread` for the optimized executable, and
-`perf stat -r 5`.  Its optimized code created and joined its worker threads on every iteration;
-it did not contain the persistent pool or specialized stencil in this directory.
+Small synthetic boundary and partition tests should still be added before final submission, as the project directions require.
 
-| Prior Lab 7 configuration | Mean elapsed time for 80 iterations | Time/frame | Throughput | Speedup vs. Lab 7 scalar reference |
+## Raspberry Pi results (re-established baseline)
+
+Measured on 2026-12-11 on the project Pi: Pi 5 16 GB, Active Cooler, firmware 2025-06-13, kernel 6.18. **rpi-connect was disabled.**
+
+The earlier Lab 7 4-thread baseline of 41.55 ms/frame was recorded while `rpi-connectd` was leaking memory and flooding the kernel log, so it is not used. Lab 7 was re-measured in the same harness as the pool.
+
+Clocks were pinned with the `performance` governor and verified. 2800 MHz was booted one-shot via `tryboot.txt`. The temperature guard was set at 75 °C; no run throttled.
+
+### Real video: this repository's method
+
+- Frames are decoded sequentially from frame 0, 80 frames per run.
+- Kernel (grayscale+Sobel) time is measured separately from decode.
+- Five interleaved runs per point; values are the median, with the range in brackets.
+
+| Configuration, 4 threads | Kernel ms/frame | Kernel FPS | Speedup | Decode+kernel FPS |
 |---|---:|---:|---:|---:|
-| Scalar reference, 1 thread | 96.1564 s | 1201.96 ms | 0.83 FPS | 1.00x |
-| Threaded halo, 1 thread | 8.12226 s | 101.53 ms | 9.85 FPS | 11.84x |
-| Threaded halo, 2 threads | 4.39314 s | 54.91 ms | 18.21 FPS | 21.89x |
-| Threaded halo, 4 threads | 3.3240 s | 41.55 ms | 24.07 FPS | 28.93x |
-| Threaded halo, 8 threads | 3.293 s | 41.16 ms | 24.29 FPS | 29.20x |
+| Lab 7, stock 2400 MHz (baseline) | 29.68 (29.16–29.84) | 33.7 | 1.00x | 18.24 |
+| Lab 7, 2800 MHz | 26.70 (25.77–27.10) | 37.5 | 1.11x | 19.79 |
+| Persistent pool, stock 2400 MHz | 20.53 (19.48–20.71) | 48.7 | 1.45x | 21.14 |
+| Persistent pool, 2800 MHz | 18.55 (18.12–19.19) | 53.9 | 1.60x | 23.19 |
 
-The prior 8-thread result is the fastest measured Lab 7 result at 4K, but its run-to-run
-variation was relatively high (±4.33% in that counter set).  On a four-core Pi, 4 threads are
-the better default comparison point; the former 4-thread run was 41.55 ms/frame with much
-lower variation (±0.53%).
+Kernel FPS by thread count:
 
-For context only, the fastest result anywhere in the lab directories was Lab 6's 8-thread
-result: 11.504 ms/frame (86.93 FPS) at **1920x1080**.  It cannot be compared numerically to the
-4K final-project workload because it processes one quarter as many pixels.
+| Configuration | 1T | 2T | 3T | 4T | 8T |
+|---|---:|---:|---:|---:|---:|
+| Lab 7, stock | 10.3 | 20.6 | 30.5 | 33.7 | 34.6 |
+| Lab 7, 2800 | 12.1 | 24.0 | 35.2 | 37.5 | 39.4 |
+| Pool, stock | 18.2 | 36.2 | 49.4 | 48.7 | 55.3 |
+| Pool, 2800 | 21.3 | 42.1 | 55.7 | 53.9 | **60.7** |
 
-## Expected effect and measurement plan
+**Full video, single run** (`sobel_optimized`, 4 threads, stock):
 
-The persistent pool should reduce the overhead visible in the older per-iteration thread model:
-Lab 7's Set C used `perf stat -r 5` over 80 4K kernel iterations.  The reported context-switch
-counts are summarized below.  They are prior measurements of the thread-create/join version,
-not measurements of this persistent-pool implementation.
+| Metric | Value |
+|---|---|
+| Frames | 38,072 |
+| Wall time | 31.1 min |
+| Kernel | 23.56 ms/frame (42.45 FPS) |
+| Decode | 25.38 ms/frame |
+| Decode+kernel | 20.43 FPS |
+| Temperature | peak 61.7 °C, no throttling |
 
-| Prior Lab 7 threaded-halo configuration | Context switches / 80 frames | Context switches / frame | Context switches / second |
-|---|---:|---:|---:|
-| 1 thread | 933 | 11.66 | 113.076 |
-| 2 threads | 2,172 | 27.15 | 262.457 |
-| 4 threads | 7,235 | 90.44 | 868.383 |
-| 8 threads | 7,799 | 97.49 | 926.424 |
+### Repeated frame 600 (controlled, cache-warm)
 
-At four threads, the former implementation incurred about 90 context switches per processed
-frame while creating and joining workers for each iteration.  The persistent pool instead
-keeps those workers alive, so its expected benefit is fewer scheduling transitions and less
-thread-lifecycle overhead.  The specialized stencil should lower instruction count in the
-Sobel stage by eliminating general-kernel work.  Neither expectation is evidence; confirm both
-with measurements.
+Frame 600 is processed 200 times after 10 warm-up iterations, 5 runs each. Because the frame stays in cache, these speeds are a best case.
 
-### Final persistent-pool measurement status
+| Configuration, 4 threads | ms/frame | FPS | Speedup | Energy/frame (sum of PMIC rails) |
+|---|---:|---:|---:|---:|
+| Lab 7, stock | 26.65 | 37.5 | 1.00x | 136 mJ |
+| Lab 7, 2800 | 23.16 | 43.2 | 1.15x | 150 mJ |
+| Pool, stock | 15.07 | 66.3 | 1.77x | 90 mJ |
+| Pool, 2800 | 13.59 | 73.6 | 1.96x | 99 mJ |
 
-No final-project context-switch value is recorded yet.  An attempted `perf stat` collection in
-the development workspace could not run because it is a WSL kernel without its matching
-`linux-tools` package; it is not a valid Raspberry Pi measurement environment.  Do not compare
-that failed attempt with the Raspberry Pi values above.
+### Counters and interpretation
 
-The final-project counter implementation is
-[`thread_pool/perf_count.sh`](thread_pool/perf_count.sh).  Run it on the target Raspberry Pi
-after building this directory:
+Kernel-region perf counters, stock, per frame:
 
-```sh
-cd thread_pool
-bash perf_count.sh
-```
+| Counter | Lab 7 | Pool |
+|---|---:|---:|
+| Instructions | 0.565 G | 0.340 G (−40 %) |
+| IPC at 1 thread | 2.35 | 2.48 |
+| Context switches at 4 threads | 12.8 | 6.3 |
 
-It warms each configuration, then uses `perf stat -r 5` with `task-clock`,
-`context-switches`, `cpu-migrations`, and `page-faults`.  Its default workload begins at frame
-zero and processes 80 sequential frames per perf repetition.  It writes complete raw results to
-`results/final_persistent_pool_set_c.txt`.  Edit `MAX_FRAMES`, `METRICS_INTERVAL`, or the tested
-thread counts at the top of that script as needed.  Divide the reported mean
-`context-switches` count by the final `processed_frames` value printed by the executable for
-context-switches/frame. A successful persistent-pool experiment should be compared against the
-prior 4-thread values of 7,235 total context switches and 90.44 context switches/frame.
+- **Most of the speedup comes from the specialised stencil.** The single-thread gain of 1.76x matches the instruction cut times the IPC gain.
+- **The persistent pool's own gain shows mainly at 8 threads.** Lab 7 loses 17 % going from 4 to 8 threads; the pool does not.
+- **On real video, 4 threads are memory-bound.** The pool is no faster at 4 threads than at 3, and 8 threads is the fastest setting.
+- **Decode (about 25 ms/frame, serial) is now as large as the kernel.** The next gain would come from overlapping decode with processing.
 
-For each thread count (at least 1, 2, and 4), collect five runs using the same frame and
-iteration count as the comparison version.  Report median and range for milliseconds/frame,
-FPS, and speedup.  Collect supported `perf stat` counters, at minimum cycles, instructions,
-task-clock, and cache references or misses.  Warm up first, run each command for at least two
-seconds, and record temperature/throttling state.  Compare the new 4-thread result first with
-the Lab 7 4-thread baseline of 41.55 ms/frame and 90.44 context switches/frame, then recommend
-the thread count supported by the new data.
+### Collecting OS counters
+
+[`thread_pool/perf_count.sh`](thread_pool/perf_count.sh) runs `perf stat -r 5` per thread count and writes `results/final_persistent_pool_set_c.txt`.
+
+- **Context switches and migrations are kernel events.** With the Raspberry Pi OS default `kernel.perf_event_paranoid=2`, perf counts user space only, so they read **0**. That is what the earlier `results/final_persistent_pool_set_c.txt` shows.
+- **The script now stops with a message if paranoid is above 1.** Run `sudo sysctl kernel.perf_event_paranoid=1` first, and set it back to 2 afterwards.
+- **Counts are whole-process,** so they include FFmpeg's decoder threads. Measured this way at 4 threads, the pool shows about 12 context switches per frame. The kernel-only figure above is 6.3.
 
 ## Source-result provenance
 
