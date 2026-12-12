@@ -15,7 +15,7 @@ VIDEO ?= ../../bbb_sunflower_2160p_60fps_normal.mp4
 MAX_FRAMES ?= 10
 METRICS_INTERVAL ?= 10
 
-.PHONY: all clean correctness help
+.PHONY: all clean correctness test help
 all: $(ORIGINAL) $(OPTIMIZED)
 
 $(ORIGINAL): src/scalar_driver.cpp $(COMMON_SOURCES) includes/memory_pipelines.hpp includes/video_driver.hpp
@@ -32,10 +32,18 @@ correctness: all
 		./$(OPTIMIZED) --input "$(VIDEO)" --max-frames $(MAX_FRAMES) --metrics-interval $(METRICS_INTERVAL) --threads $$threads --output results/correctness_optimized_$${threads}t_last_of_$(MAX_FRAMES).png --reference results/correctness_original_last_of_$(MAX_FRAMES).png; \
 	done
 
+# Synthetic boundary/partition correctness tests (no video needed). Built with the optimized flags.
+SYNTHETIC := tests/synthetic_test
+$(SYNTHETIC): tests/synthetic_test.cpp $(COMMON_SOURCES) includes/memory_pipelines.hpp
+	$(CXX) $(COMMON_FLAGS) $(OPTIMIZED_FLAGS) tests/synthetic_test.cpp $(COMMON_SOURCES) -o $@ $(LDLIBS)
+
+test: $(SYNTHETIC)
+	./$(SYNTHETIC)
+
 clean:
-	rm -f $(ORIGINAL) $(OPTIMIZED)
+	rm -f $(ORIGINAL) $(OPTIMIZED) $(SYNTHETIC)
 
 help:
-	@echo 'Build: make'
+	@echo 'Build: make    Synthetic tests: make test'
 	@echo 'Original: ./sobel_original --input <video> [--max-frames <n>] [--metrics-interval <n>] [--output image.png]'
 	@echo 'Optimized: ./sobel_optimized --input <video> --threads <n> [--max-frames <n>] [--metrics-interval <n>] [--output image.png] [--reference original.png]'
