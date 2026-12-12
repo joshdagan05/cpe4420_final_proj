@@ -150,7 +150,7 @@ Kernel FPS by thread count:
 
 ### Repeated frame 600 (controlled, cache-warm)
 
-Frame 600 is processed 200 times after 10 warm-up iterations, 5 runs each. Because the frame stays in cache, these speeds are a best case.
+Frame 600 is processed 200 times after 10 warm-up iterations, 5 runs each. No video decoder runs alongside it, so speeds at 3-4 threads are a best case (see below).
 
 | Configuration, 4 threads | ms/frame | FPS | Speedup | Energy/frame (sum of PMIC rails) |
 |---|---:|---:|---:|---:|
@@ -171,8 +171,8 @@ Kernel-region perf counters, stock, per frame:
 
 - **Most of the speedup comes from the specialised stencil.** The single-thread gain of 1.76x matches the instruction cut times the IPC gain.
 - **The persistent pool's own gain shows mainly at 8 threads.** Lab 7 loses 17 % going from 4 to 8 threads; the pool does not.
-- **On real video, 4 threads are memory-bound.** The pool is no faster at 4 threads than at 3, and 8 threads is the fastest setting.
-- **Decode (about 25 ms/frame, serial) is now as large as the kernel.** The next gain would come from overlapping decode with processing.
+- **On real video, decoding competes with Sobel for cores.** OpenCV starts 4 FFmpeg decoder threads, which keep decoding upcoming frames while Sobel runs. At 4 threads this costs the kernel about 3 ms/frame (20.4 vs 17.3 ms with the decoder capped at 1 thread). That is why the pool is no faster at 4 threads than at 3 on video, and why 8 threads is fastest. Capping the decoder is slower overall (decode rises to 42 ms/frame), so the default stays faster end to end.
+- **Decode (about 25 ms/frame, serial) is now as large as the kernel.** The next gain would come from a different decode design, not a faster kernel.
 
 ### Collecting OS counters
 
