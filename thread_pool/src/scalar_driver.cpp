@@ -23,6 +23,14 @@ struct Options {
 
 volatile std::sig_atomic_t stop_requested = 0;
 
+struct ComparisonMetrics {
+    std::string configuration;
+    int processed_frames = 0;
+    double kernel_fps = 0.0;
+    double decode_plus_kernel_fps = 0.0;
+    bool valid = false;
+};
+
 /** Records Ctrl-C/termination requests so the frame loop can end cleanly. */
 void request_stop(int) {
     stop_requested = 1;
@@ -65,6 +73,46 @@ uint64_t checksum(const cv::Mat& image) {
     return hash;
 }
 
+/** Reads the most recent live FPS values written by the other implementation. */
+ComparisonMetrics read_live_metrics(const std::filesystem::path& path) {
+    ComparisonMetrics metrics;
+    std::ifstream input(path);
+    std::string line;
+    while(std::getline(input, line)) {
+        const size_t delimiter = line.find('=');
+        if(delimiter == std::string::npos) { continue; }
+        const std::string key = line.substr(0, delimiter);
+        const std::string value = line.substr(delimiter + 1);
+        try {
+            if(key == "configuration") { metrics.configuration = value; }
+            else if(key == "processed_frames") { metrics.processed_frames = std::stoi(value); }
+            else if(key == "kernel_fps") { metrics.kernel_fps = std::stod(value); }
+            else if(key == "decode_plus_kernel_fps") { metrics.decode_plus_kernel_fps = std::stod(value); }
+        } catch(...) {
+            return ComparisonMetrics{};
+        }
+    }
+    metrics.valid = !metrics.configuration.empty() && metrics.processed_frames > 0 &&
+                    metrics.kernel_fps > 0.0 && metrics.decode_plus_kernel_fps > 0.0;
+    return metrics;
+}
+
+/** Writes speedup ratios against the latest completed or in-progress run of the counterpart. */
+void write_relative_speedup(std::ostream& output, double kernel_fps,
+                            double decode_plus_kernel_fps,
+                            const std::filesystem::path& counterpart_path) {
+    const ComparisonMetrics counterpart = read_live_metrics(counterpart_path);
+    if(!counterpart.valid) {
+        output << "relative_speedup_status=counterpart_unavailable\n";
+        return;
+    }
+    output << "relative_to_configuration=" << counterpart.configuration << '\n'
+           << "relative_to_processed_frames=" << counterpart.processed_frames << '\n'
+           << "kernel_speedup_vs_latest_run=" << kernel_fps / counterpart.kernel_fps << '\n'
+           << "decode_plus_kernel_speedup_vs_latest_run="
+           << decode_plus_kernel_fps / counterpart.decode_plus_kernel_fps << '\n';
+}
+
 /** Rewrites the live status file with running or final scalar measurements. */
 bool write_live_metrics(const Options& options, int processed_frames, double decode_seconds,
                         double kernel_seconds, const char* status) {
@@ -86,6 +134,8 @@ bool write_live_metrics(const Options& options, int processed_frames, double dec
             << "kernel_fps=" << kernel_fps << '\n'
             << "decode_plus_kernel_seconds=" << total_seconds << '\n'
             << "decode_plus_kernel_fps=" << decode_plus_kernel_fps << '\n';
+    write_relative_speedup(metrics, kernel_fps, decode_plus_kernel_fps,
+                           "results/live_persistent_pool.txt");
     return true;
 }
 

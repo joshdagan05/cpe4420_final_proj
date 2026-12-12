@@ -7,3 +7,7 @@ kernel_seconds=591.791116
 kernel_fps=0.839823
 decode_plus_kernel_seconds=604.064210
 decode_plus_kernel_fps=0.822760
+relative_to_configuration=persistent-pool
+relative_to_processed_frames=12502
+kernel_speedup_vs_latest_run=0.019650
+decode_plus_kernel_speedup_vs_latest_run=0.040100
