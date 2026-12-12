@@ -1,0 +1,9 @@
+status=stopped
+configuration=persistent-pool
+threads=4
+processed_frames=12502
+decode_seconds=316.814502
+kernel_seconds=292.517979
+kernel_fps=42.739253
+decode_plus_kernel_seconds=609.332481
+decode_plus_kernel_fps=20.517534

@@ -1,0 +1,9 @@
+status=stopped
+configuration=original
+threads=1
+processed_frames=497
+decode_seconds=12.273094
+kernel_seconds=591.791116
+kernel_fps=0.839823
+decode_plus_kernel_seconds=604.064210
+decode_plus_kernel_fps=0.822760
